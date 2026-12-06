@@ -1,4 +1,4 @@
-
+import json
 import random
 from socket import socket, AF_INET, SOCK_STREAM, SOL_SOCKET, SO_REUSEADDR
 from threading import Thread, Lock
@@ -66,6 +66,7 @@ class MonopolyServer:
             "ROLL": self.on_roll,
             "BUY": self.on_buy,
             "PASS": self.on_pass,
+            "POS": self.on_pos,
             "CHAT": self.on_chat,
         }
 
@@ -330,6 +331,31 @@ class MonopolyServer:
                 self._advance_turn_locked()
         self.broadcast_state()
 
+    def on_pos(self, client_socket, payload):
+        # Очікуємо формат: POS@<pos> (наприклад, "POS@5")
+        raw = payload.split(SEPAR, 1)[0].strip()
+        try:
+            new_pos = int(raw)
+        except ValueError:
+            self.send_to(client_socket, f"INFO{SEPAR}Некоректна позиція: {raw}")
+            return
+
+        with self.lock:
+            player = self.clients.get(client_socket)
+            if not player or player["bankrupt"]:
+                return
+            if self.phase not in ("TURN", "BUY_DECISION"):
+                return
+
+            old_pos = player["pos"]
+            wrapped_pos = new_pos % len(BOARD)
+            player["pos"] = wrapped_pos
+            pid = player["id"]
+
+        if wrapped_pos != old_pos:
+            self.broadcast(f"POS{SEPAR}{pid}{SEPAR}{wrapped_pos}")
+            self.broadcast_state()
+
     def on_chat(self, client_socket, payload):
         text = payload.strip()
         if not text:
@@ -392,6 +418,31 @@ class MonopolyServer:
             self.turn_idx = (self.turn_idx + 1) % len(self.turn_order)
         self.phase = "TURN"
 
+    def build_state_json_locked(self):
+        current_pid = None
+        if self.turn_order and 0 <= self.turn_idx < len(self.turn_order):
+            cur_player = self.clients.get(self.turn_order[self.turn_idx])
+            if cur_player:
+                current_pid = cur_player["id"]
+
+        players_data = [
+            {
+                "id": p["id"],
+                "name": p["name"],
+                "money": p["money"],
+                "pos": p["pos"],
+                "ready": p["ready"],
+                "bankrupt": p["bankrupt"],
+            }
+            for p in self.clients.values()
+        ]
+        return json.dumps({
+            "phase": self.phase,
+            "current_turn": current_pid,
+            "players": players_data,
+            "owners": self.owners,
+        }, ensure_ascii=False)
+
     def send_info_all(self, text):
         self.broadcast(f"INFO{SEPAR}{text}")
 
@@ -413,6 +464,7 @@ class MonopolyServer:
         for client_socket in receivers:
             if client_socket is not exclude:
                 self.send_to(client_socket, line)
+
 
 if __name__ == '__main__':
     MonopolyServer().start()
