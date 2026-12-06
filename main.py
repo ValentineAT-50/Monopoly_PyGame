@@ -3,7 +3,11 @@ import socket
 import threading
 import json
 import sys
-from random import randint, choice
+from random import randint
+
+HOST = "localhost"
+PORT = 8080
+SEP = "@"
 
 pygame.init()
 screen = pygame.display.set_mode((800, 600))
@@ -18,40 +22,20 @@ board_size = 600
 corner = 75
 cell = 50
 STEP_DELAY = 200
-PORT = 5555
-MAX_PLAYERS = 4
-COLORS = [(255, 0, 0), (0, 0, 255), (0, 160, 0), (220, 150, 0)]
+COLORS = [(255, 0, 0), (0, 0, 255), (0, 160, 0), (220, 150, 0), (150, 0, 150), (0, 150, 150)]
 GROUPS = [(150, 75, 0), (135, 206, 235), (255, 105, 180), (255, 140, 0), (255, 0, 0), (255, 255, 0), (0, 160, 0), (0, 0, 200)]
-SPECIAL = {0: "СТАРТ", 10: "Player", 20: "ПАРКОВКА", 30: "В ТЮРЬМУ", 2: "КАЗНА", 17: "КАЗНА", 33: "КАЗНА", 7: "ШАНС", 22: "ШАНС", 36: "ШАНС", 4: "НАЛОГ", 38: "НАЛОГ"}
+SPECIAL = {0: "СТАРТ", 10: "В'язниця", 20: "ПАРКОВКА", 30: "В ТЮРЬМУ", 2: "КАЗНА", 17: "КАЗНА", 33: "КАЗНА", 7: "ШАНС", 22: "ШАНС", 36: "ШАНС", 4: "НАЛОГ", 38: "НАЛОГ"}
 STATIONS = (5, 15, 25, 35)
 
-state = {"phase": "lobby", "turn": 0, "players": [], "owners": {}, "dice": [0, 0], "steps": 0, "double": False, "msg": "", "winner": -1}
 lock = threading.Lock()
-clients = {}
-mode = "server"
-my_index = 0
 sock = None
-step_timer = 0
-
-
-def kubiki():
-    kubik1 = randint(1, 6)
-    kubik2 = randint(1, 6)
-    return kubik1, kubik2, kubik1 + kubik2, kubik1 == kubik2
-
-
-def price(i):
-    if i in SPECIAL:
-        return 0
-    if i in STATIONS:
-        return 200
-    return 60 + i * 10
-
-
-def rent(i):
-    if i in STATIONS:
-        return 25
-    return price(i) // 10
+running = True
+my_name = "P" + str(randint(100, 999))
+my_id = None
+state = {"phase": "WAITING", "current_turn": None, "players": [], "owners": {}}
+dice = (0, 0)
+msg = ""
+disp = {}  # pid -> позиція, яку зараз малюємо (для анімації)
 
 
 def name(i):
@@ -80,210 +64,79 @@ def cell_rect(i):
     return pygame.Rect(board_x + board_size - corner, board_y + corner + (i - 31) * cell, corner, cell)
 
 
-def release(idx):
-    for k in [k for k, v in state["owners"].items() if v == idx]:
-        del state["owners"][k]
+def color_of(pid):
+    return COLORS[(pid - 1) % len(COLORS)]
 
 
-def kill(idx):
-    state["players"][idx]["alive"] = False
-    release(idx)
-    if state["phase"] not in ("lobby", "over") and state["turn"] == idx:
-        state["steps"] = 0
-        state["double"] = False
-        next_turn()
-
-
-def next_turn(same=False):
-    ps = state["players"]
-    alive = [i for i, p in enumerate(ps) if p["alive"]]
-    if len(alive) <= 1:
-        state["phase"] = "over"
-        state["winner"] = alive[0] if alive else -1
-        return
-    if not same or not ps[state["turn"]]["alive"]:
-        t = state["turn"]
-        while True:
-            t = (t + 1) % len(ps)
-            if ps[t]["alive"]:
-                break
-        state["turn"] = t
-    state["phase"] = "roll"
-
-
-def land():
-    t = state["turn"]
-    p = state["players"][t]
-    i = p["pos"]
-    if i == 30:
-        p["pos"] = 10
-        state["msg"] = "Player " + str(t + 1) + " відправлений в Prison"
-        state["double"] = False
-        next_turn()
-        return
-    if i in (2, 17, 33, 7, 22, 36):
-        d = choice([-100, -50, 50, 100, 150])
-        p["money"] += d
-        state["msg"] = ("Отримано " if d > 0 else "Штраф ") + str(abs(d))
-    elif i in (4, 38):
-        tax = 200 if i == 4 else 100
-        p["money"] -= tax
-        state["msg"] = " Податок " + str(tax)
-    elif price(i):
-        o = state["owners"].get(str(i))
-        if o is None:
-            state["phase"] = "buy"
-            state["msg"] = name(i) + " коштує " + str(price(i))
-            return
-        if o != t:
-            r = rent(i)
-            p["money"] -= r
-            state["players"][o]["money"] += r
-            state["msg"] = "Аренда " + str(r) + " для Player " + str(o + 1)
-    if p["money"] < 0:
-        state["msg"] = "Player " + str(t + 1) + " банкрут"
-        kill(t)
-        return
-    next_turn(state["double"])
-
-
-def handle(idx, a):
-    with lock:
-        s = state
-        if a == "start" and s["phase"] == "lobby" and idx == 0 and len([p for p in s["players"] if p["alive"]]) >= 2:
-            s["turn"] = 0
-            s["phase"] = "roll"
-            s["msg"] = "Гра розпочалась"
-            return
-        if s["phase"] in ("lobby", "over") or idx != s["turn"]:
-            return
-        p = s["players"][idx]
-        if a == "roll" and s["phase"] == "roll":
-            k1, k2, total, dbl = kubiki()
-            s["dice"] = [k1, k2]
-            s["steps"] = total
-            s["double"] = dbl
-            s["phase"] = "move"
-            s["msg"] = "Випало " + str(total)
-        elif a == "buy" and s["phase"] == "buy":
-            i = p["pos"]
-            if p["money"] >= price(i):
-                p["money"] -= price(i)
-                s["owners"][str(i)] = idx
-                s["msg"] = "Куплено: " + name(i)
-                next_turn(s["double"])
-            else:
-                s["msg"] = "Не хватает денег"
-        elif a == "skip" and s["phase"] == "buy":
-            next_turn(s["double"])
-
-
-def tick(now):
-    global step_timer
-    with lock:
-        if state["phase"] == "move" and now - step_timer >= STEP_DELAY:
-            step_timer = now
-            p = state["players"][state["turn"]]
-            p["pos"] = (p["pos"] + 1) % 40
-            if p["pos"] == 0:
-                p["money"] += 200
-            state["steps"] -= 1
-            if state["steps"] <= 0:
-                land()
-            return True
-    return False
-
-
-def broadcast():
-    with lock:
-        data = (json.dumps(state) + "\n").encode()
-        for c in list(clients):
-            try:
-                c.sendall(data)
-            except Exception:
-                clients.pop(c, None)
-
-
-def client_thread(conn, idx):
-    buf = ""
+def send(cmd, payload=""):
     try:
-        while True:
-            data = conn.recv(4096)
-            if not data:
-                break
-            buf += data.decode()
-            while "\n" in buf:
-                line, buf = buf.split("\n", 1)
-                handle(idx, json.loads(line)["a"])
-                broadcast()
-    except Exception:
+        sock.sendall((cmd + SEP + payload + "\n").encode("utf-8"))
+    except OSError:
         pass
+
+
+def handle_line(line):
+    global state, dice, msg, my_id
+    cmd, _, payload = line.partition(SEP)
     with lock:
-        clients.pop(conn, None)
-        if state["players"][idx]["alive"]:
-            kill(idx)
-    broadcast()
-    conn.close()
+        if cmd == "STATE":
+            try:
+                state = json.loads(payload)
+            except ValueError:
+                return
+            for p in state["players"]:
+                if p["name"] == my_name:
+                    my_id = p["id"]
+                if p["id"] not in disp:
+                    disp[p["id"]] = p["pos"]
+        elif cmd == "INFO":
+            msg = payload
+        elif cmd == "DICE":
+            parts = payload.split(SEP, 4)
+            if len(parts) == 5:
+                nick, d1, d2, _pos, event = parts
+                dice = (d1, d2)
+                msg = nick + " " + event
+        elif cmd == "CHAT":
+            parts = payload.split(SEP, 1)
+            if len(parts) == 2:
+                msg = parts[0] + ": " + parts[1]
 
 
-def accept_loop(srv):
-    while True:
-        conn, addr = srv.accept()
-        with lock:
-            if state["phase"] != "lobby" or len(state["players"]) >= MAX_PLAYERS:
-                conn.close()
-                continue
-            idx = len(state["players"])
-            state["players"].append({"pos": 0, "money": 1500, "alive": True})
-            clients[conn] = idx
-            conn.sendall((json.dumps({"you": idx}) + "\n").encode())
-        threading.Thread(target=client_thread, args=(conn, idx), daemon=True).start()
-        broadcast()
-
-
-def listen_loop():
-    global state, my_index
-    buf = ""
-    while True:
+def net_loop():
+    global running
+    buf = b""
+    while running:
         try:
-            data = sock.recv(8192)
-        except Exception:
+            chunk = sock.recv(4096)
+        except OSError:
             break
-        if not data:
+        if not chunk:
             break
-        buf += data.decode()
-        while "\n" in buf:
-            line, buf = buf.split("\n", 1)
-            msg = json.loads(line)
-            if "you" in msg:
-                my_index = msg["you"]
-            else:
-                with lock:
-                    state = msg
+        buf += chunk
+        while b"\n" in buf:
+            line, buf = buf.split(b"\n", 1)
+            handle_line(line.decode("utf-8", errors="replace").strip())
+    running = False
 
 
-def act(a):
-    if mode == "server":
-        handle(0, a)
-        broadcast()
-    else:
-        try:
-            sock.sendall((json.dumps({"a": a}) + "\n").encode())
-        except Exception:
-            pass
+def hint(s):
+    ph = s["phase"]
+    if ph == "WAITING":
+        return "R - готовий, ENTER - старт гри"
+    if ph == "FINISHED":
+        return "Гру завершено"
+    if s["current_turn"] != my_id:
+        for p in s["players"]:
+            if p["id"] == s["current_turn"]:
+                return "Ходить " + p["name"]
+        return "Очікування"
+    if ph == "BUY_DECISION":
+        return "B - купити, N - відмовити"
+    return "SPACE - підкинути кубики"
 
 
-def hint(s, me):
-    if s["phase"] == "lobby":
-        return "ENTER - старт гри" if me == 0 else "Очікування старту"
-    if s["phase"] == "over":
-        return "Переміг Player " + str(s["winner"] + 1)
-    if s["turn"] != me:
-        return "Ходить Player " + str(s["turn"] + 1)
-    return {"roll": "SPACE - підкинути кубик", "buy": "B - купити, N - відмовити", "move": "Хід..."}[s["phase"]]
-
-
-def draw(s, me, ip):
+def draw(s, d, m):
     screen.fill((200, 230, 200))
     for i in range(40):
         r = cell_rect(i)
@@ -293,92 +146,81 @@ def draw(s, me, ip):
             col = (180, 180, 180)
         else:
             col = GROUPS[(i // 5) % 8]
+        dark = col == GROUPS[0] or col == GROUPS[7]
         pygame.draw.rect(screen, col, r)
         pygame.draw.rect(screen, (0, 0, 0), r, 1)
-        txt = smallfont.render(name(i), True, (0, 0, 0) if col != GROUPS[7] and col != GROUPS[0] else (255, 255, 255))
+        txt = smallfont.render(name(i), True, (255, 255, 255) if dark else (0, 0, 0))
         screen.blit(txt, (r.x + 3, r.y + 3))
-        if price(i):
-            pr = smallfont.render(str(price(i)), True, (0, 0, 0) if col != GROUPS[7] and col != GROUPS[0] else (255, 255, 255))
-            screen.blit(pr, (r.x + 3, r.y + 18))
         o = s["owners"].get(str(i))
         if o is not None:
-            pygame.draw.circle(screen, COLORS[o], (r.centerx, r.bottom - 10), 6)
+            pygame.draw.circle(screen, color_of(o), (r.centerx, r.bottom - 10), 6)
             pygame.draw.circle(screen, (0, 0, 0), (r.centerx, r.bottom - 10), 6, 1)
     for k, p in enumerate(s["players"]):
-        if not p["alive"]:
+        if p["bankrupt"]:
             continue
-        r = cell_rect(p["pos"])
+        r = cell_rect(disp.get(p["id"], p["pos"]))
         cx = r.centerx + (k % 2) * 16 - 8
-        cy = r.centery + (k // 2) * 16 - 8
-        pygame.draw.circle(screen, COLORS[k], (cx, cy), 8)
-        pygame.draw.circle(screen, (0, 0, 0), (cx, cy), 8, 1)
-    d1 = font.render("Кубіки: " + str(s["dice"][0]) + " + " + str(s["dice"][1]), True, (0, 0, 0))
-    screen.blit(d1, (board_x + 250, board_y + 250))
-    m = font.render(s["msg"], True, (0, 0, 0))
-    screen.blit(m, (board_x + 100, board_y + 300))
-    h = font.render(hint(s, me), True, (150, 0, 0))
-    screen.blit(h, (board_x + 100, board_y + 350))
-    if s["phase"] == "lobby" and ip:
-        a = font.render("Адреса сервера: " + ip + ":" + str(PORT), True, (0, 0, 0))
-        screen.blit(a, (board_x + 100, board_y + 200))
+        cy = r.centery + ((k // 2) % 3) * 16 - 16
+        pygame.draw.circle(screen, color_of(p["id"]), (cx, cy), 8)
+        pygame.draw.circle(screen, (255, 255, 255) if p["id"] == my_id else (0, 0, 0), (cx, cy), 8, 2)
+    screen.blit(font.render("Кубики: " + str(d[0]) + " + " + str(d[1]), True, (0, 0, 0)), (board_x + 230, board_y + 250))
+    screen.blit(font.render(m, True, (0, 0, 0)), (board_x + 100, board_y + 300))
+    screen.blit(font.render(hint(s), True, (150, 0, 0)), (board_x + 100, board_y + 350))
     pygame.draw.rect(screen, (255, 255, 255), (600, 0, 200, 600))
     pygame.draw.line(screen, (0, 0, 0), (600, 0), (600, 600), 2)
-    for k, p in enumerate(s["players"]):
-        label = "Player " + str(k + 1) + ": " + str(p["money"])
-        if k == me:
+    for n, p in enumerate(s["players"]):
+        label = p["name"] + ": " + str(p["money"])
+        if p["id"] == my_id:
             label += " (ви)"
-        if not p["alive"]:
-            label = "Player " + str(k + 1) + "покинув гру"
-        t = smallfont.render(("> " if s["turn"] == k and s["phase"] not in ("lobby", "over") else "") + label, True, COLORS[k])
-        screen.blit(t, (610, 20 + k * 30))
+        if p["bankrupt"]:
+            label = p["name"] + " банкрут"
+        if s["phase"] == "WAITING" and p["ready"]:
+            label += " [готовий]"
+        if s["current_turn"] == p["id"] and s["phase"] in ("TURN", "BUY_DECISION"):
+            label = "> " + label
+        screen.blit(smallfont.render(label, True, color_of(p["id"])), (610, 20 + n * 30))
 
 
 def main():
-    global mode, sock, state, my_index
-    ip = ""
-    if len(sys.argv) > 1:
-        mode = "client"
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        try:
-            sock.connect((sys.argv[1], PORT))
-        except Exception:
-            print("Без доступу до сервера")
-            return
-        threading.Thread(target=listen_loop, daemon=True).start()
-    else:
-        mode = "server"
-        my_index = 0
-        state["players"].append({"pos": 0, "money": 1500, "alive": True})
-        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        srv.bind(("0.0.0.0", PORT))
-        srv.listen(MAX_PLAYERS)
-        threading.Thread(target=accept_loop, args=(srv,), daemon=True).start()
-        try:
-            ip = socket.gethostbyname(socket.gethostname())
-        except Exception:
-            ip = "127.0.0.1"
-    running = True
+    global sock, running
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.connect((HOST, PORT))
+    except OSError:
+        print("Без доступу до сервера")
+        return
+    threading.Thread(target=net_loop, daemon=True).start()
+    send("NAME", my_name)
+    step_timer = 0
     while running:
         for e in pygame.event.get():
             if e.type == pygame.QUIT:
                 running = False
             elif e.type == pygame.KEYDOWN:
                 if e.key == pygame.K_SPACE:
-                    act("roll")
+                    send("ROLL")
                 elif e.key == pygame.K_b:
-                    act("buy")
+                    send("BUY")
                 elif e.key == pygame.K_n:
-                    act("skip")
+                    send("PASS")
+                elif e.key == pygame.K_r:
+                    send("READY")
                 elif e.key == pygame.K_RETURN:
-                    act("start")
-        if mode == "server" and tick(pygame.time.get_ticks()):
-            broadcast()
+                    send("START")
+        now = pygame.time.get_ticks()
         with lock:
-            snap = json.loads(json.dumps(state))
-        draw(snap, my_index, ip)
+            if now - step_timer >= STEP_DELAY:
+                step_timer = now
+                for p in state["players"]:
+                    if disp.get(p["id"], p["pos"]) != p["pos"]:
+                        disp[p["id"]] = (disp[p["id"]] + 1) % 40
+            snap_state = {"phase": state["phase"], "current_turn": state["current_turn"],
+                          "players": list(state["players"]), "owners": dict(state["owners"])}
+            snap_dice, snap_msg = dice, msg
+        draw(snap_state, snap_dice, snap_msg)
         pygame.display.flip()
         clock.tick(60)
+    sock.close()
     pygame.quit()
 
 
