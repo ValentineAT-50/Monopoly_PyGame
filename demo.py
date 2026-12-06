@@ -1,86 +1,58 @@
-from pygame import *
 import sys
+import pygame
 
-# ==================== 1. ІНІЦІАЛІЗАЦІЯ ТА ВІКНО ====================
-init()
-WIDTH, HEIGHT = 800, 600
-screen = display.set_mode((WIDTH, HEIGHT))
-display.set_caption("Демо Pygame")
-clock = time.Clock()
-FPS = 60
 
-# ==================== 2. КОЛЬОРИ (RGB) ====================
-WHITE = (255, 255, 255)
-BLACK = (0, 0, 0)
-RED = (220, 50, 50)
-BLUE = (50, 100, 220)
-GREEN = (50, 200, 100)
+def show_menu(screen):
+    W, H = screen.get_size()
+    clock = pygame.time.Clock()
 
-# ==================== 3. ШРИФТ І ВИВІД ТЕКСТУ ====================
-font.init()
-my_font = font.SysFont("Arial", 22)
+    # Шрифти
+    title_font = pygame.font.SysFont("arial", 64, bold=True)
+    btn_font = pygame.font.SysFont("arial", 32, bold=True)
 
-def draw_text(text, x, y, color=BLACK):
-    surface = my_font.render(text, True, color)
-    screen.blit(surface, (x, y))
+    # Прямокутники кнопок по центру екрана
+    play_btn = pygame.Rect(W // 2 - 120, H // 2 - 20, 240, 55)
+    exit_btn = pygame.Rect(W // 2 - 120, H // 2 + 55, 240, 55)
 
-# ==================== 4. ПРОСТІ ФІГУРИ ====================
-def draw_shapes():
-    draw.rect(screen, BLUE, Rect(50, 400, 60, 60))       # прямокутник
-    draw.circle(screen, GREEN, (200, 430), 30)           # коло
-    draw.line(screen, BLACK, (300, 400), (360, 460), 4)  # лінія
-    draw.polygon(screen, RED, [(420, 460), (450, 400), (480, 460)])  # трикутник
+    while True:
+        mouse_pos = pygame.mouse.get_pos()
 
-# ==================== 5. ГРАВЕЦЬ, ЩО РУХАЄТЬСЯ КЛАВІАТУРОЮ ====================
-player = Rect(100, 100, 50, 50)
-player_speed = 5
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                pygame.quit()
+                sys.exit()
+            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                if play_btn.collidepoint(mouse_pos):
+                    return  # Вихід із меню -> старт гри
+                if exit_btn.collidepoint(mouse_pos):
+                    pygame.quit()
+                    sys.exit()
 
-def move_player(keys):
-    if keys[K_LEFT] or keys[K_a]:
-        player.x -= player_speed
-    if keys[K_RIGHT] or keys[K_d]:
-        player.x += player_speed
-    if keys[K_UP] or keys[K_w]:
-        player.y -= player_speed
-    if keys[K_DOWN] or keys[K_s]:
-        player.y += player_speed
+        # Фон
+        screen.fill((0, 0, 0))
 
-# ==================== 6. ОБ'ЄКТ, ЩО СЛІДУЄ ЗА МИШКОЮ ====================
-circle_pos = [400, 200]
-circle_radius = 20
-# ==================== 7. ПЕРЕВІРКА ЗІТКНЕННЯ (COLLISION) ====================
-target = Rect(600, 100, 60, 60)
+        # Заголовок
+        title_surf = title_font.render("MONOPYGAME", True, (255, 251, 0))
+        screen.blit(title_surf, title_surf.get_rect(center=(W // 2, H // 3)))
 
-def check_collision():
-    return player.colliderect(target)
-# ==================== 8. ГОЛОВНИЙ ЦИКЛ ГРИ ====================
-running = True
-while running:
-    clock.tick(FPS)  # обмеження кадрів за секунду
+        # Малювання кнопок з підсвіткою при наведенні
+        for rect, text, base_col, hover_col in [
+            (play_btn, "ГРАТИ", (87, 173, 0), (255, 251, 0)),
+            (exit_btn, "ВИЙТИ", (87, 173, 0), (255, 0, 0)),
+        ]:
+            color = hover_col if rect.collidepoint(mouse_pos) else base_col
+            pygame.draw.rect(screen, color, rect, border_radius=12)
+            txt_surf = btn_font.render(text, True, (0, 0, 0))
+            screen.blit(txt_surf, txt_surf.get_rect(center=rect.center))
 
-    for e in event.get():
-        if e.type == QUIT:
-            running = False
-        if e.type == MOUSEMOTION:
-            circle_pos = list(e.pos)
-        if e.type == KEYDOWN and e.key == K_ESCAPE:
-            running = False
+        pygame.display.flip()
+        clock.tick(60)
 
-    keys = key.get_pressed()
-    move_player(keys)
+if __name__ == "__main__":
+    pygame.init()
+    screen = pygame.display.set_mode((800, 600))
+    pygame.display.set_caption("Монополія")
 
-    screen.fill(WHITE)
+    show_menu(screen)
 
-    draw_shapes()
-    draw.rect(screen, BLUE, player)
-    draw.rect(screen, RED if check_collision() else GREEN, target)
-    draw.circle(screen, BLACK, circle_pos, circle_radius)
-
-    draw_text("Стрілки / WASD — рух блоком", 10, 10)
-    draw_text("Мишка — кружечок слідує за курсором", 10, 35)
-    draw_text("Зіткнення!" if check_collision() else "", 10, 60, RED)
-
-    display.flip()  # оновлення екрану
-
-quit()
-sys.exit()
+    print("Гра почалася!")
