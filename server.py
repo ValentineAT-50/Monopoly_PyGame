@@ -1,26 +1,20 @@
-import json
 import random
 from socket import socket, AF_INET, SOCK_STREAM, SOL_SOCKET, SO_REUSEADDR
 from threading import Thread, Lock
-
 # Мережеві налаштування сервера
 HOST = '0.0.0.0'
 PORT = 8080
-
 # Параметри потокового протоколу: 1 повідомлення = 1 рядок (роздільник '\n', поля через '@')
 ENC = 'utf-8'
 BUFF = 4096
 SEPAR = '@'
 END = '\n'
-
 # Ігрові константи
 DEF_NAME = 'Гравець'
 NAME_LEN = 20
 START_MONEY = 1500
 GO_BONUS = 200
 MAX_PLAYERS = 4
-
-
 # Ігрове поле (16 клітинок для швидкого тестування і базової логіки)
 BOARD = [
     {"id": 0,  "name": "СТАРТ",          "type": "go",       "price": 0,   "rent": 0},
@@ -40,24 +34,19 @@ BOARD = [
     {"id": 14, "name": "Елітний Квартал", "type": "property", "price": 400, "rent": 100},
     {"id": 15, "name": "Пентхаус",       "type": "property", "price": 450, "rent": 120},
 ]
-
-
 class MonopolyServer:
     def __init__(self, host=HOST, port=PORT):
         self.host = host
         self.port = port
         self.lock = Lock()  # Захищає спільний стан гри при зверненнях з різних потоків клієнтів
-
         # Сокет клієнта -> словник зі станом гравця
         self.clients = {}
         self.next_player_id = 1
-
         # Фази гри: WAITING (лобі) | TURN (хід/кидок) | BUY_DECISION (рішення купити) | FINISHED
         self.phase = "WAITING"
         self.turn_order = []      # Черга сокетів активних гравців
         self.turn_idx = 0         # Індекс поточного гравця в turn_order
         self.owners = {}          # tile_id -> player_id
-
         # Диспетчер команд від клієнта
         self.handlers = {
             "NAME": self.on_name,
@@ -69,7 +58,6 @@ class MonopolyServer:
             "POS": self.on_pos,
             "CHAT": self.on_chat,
         }
-
     def start(self):
         # Налаштування TCP-сокету з повторним використанням адреси після перезапуску
         server_socket = socket(AF_INET, SOCK_STREAM)
@@ -86,7 +74,6 @@ class MonopolyServer:
                     self.send_to(client_socket, f"INFO{SEPAR}Гра вже триває або кімната заповнена")
                     client_socket.close()
                     continue
-
                 pid = self.next_player_id
                 self.next_player_id += 1
                 default_nick = f"{DEF_NAME}_{pid}"
@@ -98,7 +85,6 @@ class MonopolyServer:
                     "ready": False,
                     "bankrupt": False,
                 }
-
             print(f"Підключився гравець #{pid} ({address})")
             # Кожному клієнту — власний daemon-потік читання сокету
             Thread(target=self.listen_client, args=(client_socket, address), daemon=True).start()
@@ -112,7 +98,6 @@ class MonopolyServer:
                 chunk = client_socket.recv(BUFF)
             except OSError:
                 break
-
             if not chunk:
                 break
             buffer += chunk
@@ -130,18 +115,15 @@ class MonopolyServer:
                 idx = self.turn_order.index(client_socket)
                 was_current = (self.phase != "WAITING" and idx == self.turn_idx)
                 self.turn_order.remove(client_socket)
-
                 # Коригуємо індекс черги після видалення елемента зі списку
                 if self.turn_order:
                     self.turn_idx %= len(self.turn_order)
                 else:
                     self.turn_idx = 0
-
                 # Повертаємо клітинки гравця у вільний стан
                 lost_tiles = [tid for tid, owner_id in self.owners.items() if owner_id == player["id"]]
                 for tid in lost_tiles:
                     del self.owners[tid]
-
             # Якщо вийшов саме той, чий зараз був хід — передаємо хід далі
             if was_current and self.phase != "FINISHED":
                 self._advance_turn_locked()
@@ -418,37 +400,39 @@ class MonopolyServer:
             self.turn_idx = (self.turn_idx + 1) % len(self.turn_order)
         self.phase = "TURN"
 
-    def build_state_json_locked(self):
-        current_pid = None
+    def build_state_locked(self):
+        current_pid = 0
         if self.turn_order and 0 <= self.turn_idx < len(self.turn_order):
             cur_player = self.clients.get(self.turn_order[self.turn_idx])
             if cur_player:
                 current_pid = cur_player["id"]
 
-        players_data = [
-            {
-                "id": p["id"],
-                "name": p["name"],
-                "money": p["money"],
-                "pos": p["pos"],
-                "ready": p["ready"],
-                "bankrupt": p["bankrupt"],
-            }
-            for p in self.clients.values()
+        # Гравці: id,name,money,pos,ready,bankrupt
+        players_data = []
+        for p in self.clients.values():
+            player_data = (
+                f'{p["id"]},{p["name"]},{p["money"]},'
+                f'{p["pos"]},{int(p["ready"])},{int(p["bankrupt"])}'
+            )
+            players_data.append(player_data)
+
+        players_text = ";".join(players_data)
+
+        # Власники клітинок: id_клітинки:id_гравця
+        owners_data = [
+            f"{tile_id}:{owner_id}"
+            for tile_id, owner_id in self.owners.items()
         ]
-        return json.dumps({
-            "phase": self.phase,
-            "current_turn": current_pid,
-            "players": players_data,
-            "owners": self.owners,
-        }, ensure_ascii=False)
+        owners_text = ";".join(owners_data)
+
+        return f"{self.phase}@{current_pid}@{players_text}@{owners_text}"
 
     def send_info_all(self, text):
         self.broadcast(f"INFO{SEPAR}{text}")
 
     def broadcast_state(self):
         with self.lock:
-            payload = self.build_state_json_locked()
+            payload = self.build_state_locked()
         self.broadcast(f"STATE{SEPAR}{payload}")
 
     def send_to(self, client_socket, line):
@@ -464,7 +448,6 @@ class MonopolyServer:
         for client_socket in receivers:
             if client_socket is not exclude:
                 self.send_to(client_socket, line)
-
 
 if __name__ == '__main__':
     MonopolyServer().start()

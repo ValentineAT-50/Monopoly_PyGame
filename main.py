@@ -177,7 +177,6 @@ def handle(idx, a):
         elif a == "skip" and s["phase"] == "buy":
             next_turn(s["double"])
 
-
 def tick(now):
     global step_timer
     with lock:
