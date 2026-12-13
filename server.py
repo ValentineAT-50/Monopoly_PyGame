@@ -18,7 +18,6 @@ GO_BONUS = 200
 MAX_PLAYERS = 4
 
 
-# Карта перенесена з клієнта: 40 клітинок, ті самі назви й номери, що малює клієнт
 BOARD = [
     {"id": 0,   "name": "СТАРТ",      "type": "go",        "price": 0,    "rent": 0},
     {"id": 1,   "name": "Вулиця 1",   "type": "property",  "price": 60,   "rent": 15},
@@ -68,8 +67,7 @@ class MonopolyServer:
     def __init__(self, host=HOST, port=PORT):
         self.host = host
         self.port = port
-        # RLock (а не Lock): broadcast() теж бере self.lock, а його викликають з методів,
-        # які вже тримають блокування. Звичайний Lock у такій ситуації вішав сервер.
+
         self.lock = RLock()
 
         self.clients = {}
@@ -148,7 +146,6 @@ class MonopolyServer:
                 was_current = (self.phase in ("TURN", "BUY_DECISION") and idx == self.turn_idx)
                 self.turn_order.remove(client_socket)
 
-                # Якщо вийшов гравець, що стояв у черзі ДО поточного, усі зсунулись на 1 вліво
                 if idx < self.turn_idx:
                     self.turn_idx -= 1
                 if self.turn_order:
@@ -165,8 +162,6 @@ class MonopolyServer:
                 if len(alive) <= 1:
                     self._finish_locked(alive)
                 elif was_current:
-                    # Після remove() на індексі turn_idx вже стоїть наступний гравець,
-                    # тому НЕ викликаємо _advance_turn_locked (інакше він пропустив би хід)
                     self.phase = "TURN"
                     while self.clients[self.turn_order[self.turn_idx]]["bankrupt"]:
                         self.turn_idx = (self.turn_idx + 1) % len(self.turn_order)
@@ -226,7 +221,7 @@ class MonopolyServer:
     def start_game(self):
         with self.lock:
             if self.phase not in ("WAITING", "FINISHED"):
-                return  # гра вже йде — ENTER просто ігноруємо
+                return
             if len(self.clients) < 2:
                 self.send_info_all("Потрібно мінімум 2 гравці для старту")
                 return
@@ -288,7 +283,6 @@ class MonopolyServer:
                     self._advance_turn_locked()
 
             elif tile["type"] == "gotojail":
-                # Клітинка "В ТЮРЬМУ": переносимо гравця у в'язницю без бонусу за СТАРТ
                 player["pos"] = JAIL_POS
                 new_pos = JAIL_POS
                 event_msg += ", відправлений у в'язницю"
@@ -387,14 +381,11 @@ class MonopolyServer:
         for tid in lost_tiles:
             del self.owners[tid]
 
-        # Банкрута НЕ видаляємо з turn_order: _advance_turn_locked і так пропускає банкрутів.
-        # Раніше remove() зсував чергу, і наступний гравець втрачав свій хід.
         alive = [s for s in self.turn_order if not self.clients[s]["bankrupt"]]
         if len(alive) <= 1:
             self._finish_locked(alive)
 
     def _finish_locked(self, alive):
-        # Викликати лише під self.lock; завершує партію (після неї можна почати нову: R / ENTER)
         self.phase = "FINISHED"
         for p in self.clients.values():
             p["ready"] = False
@@ -435,7 +426,6 @@ class MonopolyServer:
             "current_turn": current_pid,
             "players": players_data,
             "owners": self.owners,
-            # Клієнт малює саме те поле, яке є на сервері (раніше клієнт мав своє поле на 40 клітинок)
             "board": [{"name": t["name"], "type": t["type"], "price": t["price"]} for t in BOARD],
         }, ensure_ascii=False)
 
