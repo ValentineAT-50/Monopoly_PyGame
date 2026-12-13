@@ -19,49 +19,54 @@ smallfont = pygame.font.SysFont("Arial", 12)
 board_x = 0
 board_y = 0
 board_size = 600
-corner = 75
-cell = 50
 STEP_DELAY = 200
 COLORS = [(255, 0, 0), (0, 0, 255), (0, 160, 0), (220, 150, 0), (150, 0, 150), (0, 150, 150)]
 GROUPS = [(150, 75, 0), (135, 206, 235), (255, 105, 180), (255, 140, 0), (255, 0, 0), (255, 255, 0), (0, 160, 0), (0, 0, 200)]
-SPECIAL = {0: "СТАРТ", 10: "В'язниця", 20: "ПАРКОВКА", 30: "В ТЮРЬМУ", 2: "КАЗНА", 17: "КАЗНА", 33: "КАЗНА", 7: "ШАНС", 22: "ШАНС", 36: "ШАНС", 4: "НАЛОГ", 38: "НАЛОГ"}
-STATIONS = (5, 15, 25, 35)
+TYPE_COLORS = {"go": (235, 235, 235), "chance": (255, 240, 180), "tax": (230, 200, 200), "jail": (200, 200, 200)}
 
 lock = threading.Lock()
 sock = None
 running = True
 my_name = "P" + str(randint(100, 999))
 my_id = None
-state = {"phase": "WAITING", "current_turn": None, "players": [], "owners": {}}
+state = {"phase": "WAITING", "current_turn": None, "players": [], "owners": {}, "board": []}
 dice = (0, 0)
 msg = ""
-disp = {}  # pid -> позиція, яку зараз малюємо (для анімації)
+disp = {}
 
 
-def name(i):
-    if i in SPECIAL:
-        return SPECIAL[i]
-    if i in STATIONS:
-        return "ВОКЗАЛ"
-    return "Вулиця " + str(i)
+def board_len(s):
+    # Кількість клітинок береться з сервера; 16 — запасне значення до першого STATE
+    return len(s["board"]) or 16
 
 
-def cell_rect(i):
-    if i == 0:
-        return pygame.Rect(board_x + board_size - corner, board_y + board_size - corner, corner, corner)
-    if i < 10:
-        return pygame.Rect(board_x + board_size - corner - i * cell, board_y + board_size - corner, cell, corner)
-    if i == 10:
-        return pygame.Rect(board_x, board_y + board_size - corner, corner, corner)
-    if i < 20:
-        return pygame.Rect(board_x, board_y + board_size - corner - (i - 10) * cell, corner, cell)
-    if i == 20:
-        return pygame.Rect(board_x, board_y, corner, corner)
-    if i < 30:
-        return pygame.Rect(board_x + corner + (i - 21) * cell, board_y, cell, corner)
-    if i == 30:
-        return pygame.Rect(board_x + board_size - corner, board_y, corner, corner)
-    return pygame.Rect(board_x + board_size - corner, board_y + corner + (i - 31) * cell, corner, cell)
+def cell_rect(i, n):
+    # Поле з n клітинок по периметру квадрата: на кожній стороні side клітинок, 0 — правий нижній кут
+    side = n // 4
+    c = board_size // (side + 1)
+    if i < side:            # низ, справа наліво
+        col, row = side - i, side
+    elif i < 2 * side:      # ліва сторона, знизу вгору
+        col, row = 0, side - (i - side)
+    elif i < 3 * side:      # верх, зліва направо
+        col, row = i - 2 * side, 0
+    else:                   # права сторона, згори вниз
+        col, row = side, i - 3 * side
+    return pygame.Rect(board_x + col * c, board_y + row * c, c, c)
+
+
+def wrap(text, width):
+    # Розбиваємо назву клітинки на рядки, щоб вона влазила в клітинку
+    lines, cur = [], ""
+    for word in text.split():
+        test = (cur + " " + word).strip()
+        if smallfont.size(test)[0] <= width or not cur:
+            cur = test
+        else:
+            lines.append(cur)
+            cur = word
+    lines.append(cur)
+    return lines
 
 
 def color_of(pid):
@@ -81,13 +86,16 @@ def handle_line(line):
     with lock:
         if cmd == "STATE":
             try:
-                state = json.loads(payload)
+                new_state = json.loads(payload)
             except ValueError:
                 return
+            # Нова партія: сервер скинув усіх на 0 — фішки ставимо одразу, без "пробігу" по колу
+            new_game = new_state["phase"] == "TURN" and state["phase"] in ("WAITING", "FINISHED")
+            state = new_state
             for p in state["players"]:
                 if p["name"] == my_name:
                     my_id = p["id"]
-                if p["id"] not in disp:
+                if p["id"] not in disp or new_game:
                     disp[p["id"]] = p["pos"]
         elif cmd == "INFO":
             msg = payload
@@ -125,7 +133,7 @@ def hint(s):
     if ph == "WAITING":
         return "R - готовий, ENTER - старт гри"
     if ph == "FINISHED":
-        return "Гру завершено"
+        return "Гру завершено. R / ENTER - нова гра"
     if s["current_turn"] != my_id:
         for p in s["players"]:
             if p["id"] == s["current_turn"]:
@@ -138,34 +146,35 @@ def hint(s):
 
 def draw(s, d, m):
     screen.fill((200, 230, 200))
-    for i in range(40):
-        r = cell_rect(i)
-        if i in SPECIAL:
-            col = (235, 235, 235)
-        elif i in STATIONS:
-            col = (180, 180, 180)
-        else:
-            col = GROUPS[(i // 5) % 8]
+    n = board_len(s)
+    for i, tile in enumerate(s["board"]):
+        r = cell_rect(i, n)
+        col = TYPE_COLORS.get(tile["type"], GROUPS[i % len(GROUPS)])
         dark = col == GROUPS[0] or col == GROUPS[7]
         pygame.draw.rect(screen, col, r)
         pygame.draw.rect(screen, (0, 0, 0), r, 1)
-        txt = smallfont.render(name(i), True, (255, 255, 255) if dark else (0, 0, 0))
-        screen.blit(txt, (r.x + 3, r.y + 3))
+        text_col = (255, 255, 255) if dark else (0, 0, 0)
+        lines = wrap(tile["name"], r.w - 6)
+        if tile["price"]:
+            lines.append(str(tile["price"]))
+        for k, line in enumerate(lines):
+            screen.blit(smallfont.render(line, True, text_col), (r.x + 3, r.y + 3 + k * 14))
         o = s["owners"].get(str(i))
         if o is not None:
-            pygame.draw.circle(screen, color_of(o), (r.centerx, r.bottom - 10), 6)
-            pygame.draw.circle(screen, (0, 0, 0), (r.centerx, r.bottom - 10), 6, 1)
+            pygame.draw.circle(screen, color_of(o), (r.right - 12, r.bottom - 12), 7)
+            pygame.draw.circle(screen, (0, 0, 0), (r.right - 12, r.bottom - 12), 7, 1)
     for k, p in enumerate(s["players"]):
         if p["bankrupt"]:
             continue
-        r = cell_rect(disp.get(p["id"], p["pos"]))
+        r = cell_rect(disp.get(p["id"], p["pos"]), n)
         cx = r.centerx + (k % 2) * 16 - 8
-        cy = r.centery + ((k // 2) % 3) * 16 - 16
+        cy = r.centery + ((k // 2) % 3) * 16 + 8
         pygame.draw.circle(screen, color_of(p["id"]), (cx, cy), 8)
         pygame.draw.circle(screen, (255, 255, 255) if p["id"] == my_id else (0, 0, 0), (cx, cy), 8, 2)
-    screen.blit(font.render("Кубики: " + str(d[0]) + " + " + str(d[1]), True, (0, 0, 0)), (board_x + 230, board_y + 250))
-    screen.blit(font.render(m, True, (0, 0, 0)), (board_x + 100, board_y + 300))
-    screen.blit(font.render(hint(s), True, (150, 0, 0)), (board_x + 100, board_y + 350))
+    screen.blit(font.render("Кубики: " + str(d[0]) + " + " + str(d[1]), True, (0, 0, 0)), (board_x + 140, board_y + 160))
+    for k, line in enumerate(wrap(m, 300)[:6]):
+        screen.blit(smallfont.render(line, True, (0, 0, 0)), (board_x + 140, board_y + 200 + k * 16))
+    screen.blit(smallfont.render(hint(s), True, (150, 0, 0)), (board_x + 140, board_y + 420))
     pygame.draw.rect(screen, (255, 255, 255), (600, 0, 200, 600))
     pygame.draw.line(screen, (0, 0, 0), (600, 0), (600, 600), 2)
     for n, p in enumerate(s["players"]):
@@ -211,11 +220,15 @@ def main():
         with lock:
             if now - step_timer >= STEP_DELAY:
                 step_timer = now
+                n = board_len(state)
                 for p in state["players"]:
                     if disp.get(p["id"], p["pos"]) != p["pos"]:
-                        disp[p["id"]] = (disp[p["id"]] + 1) % 40
+                        # ГОЛОВНИЙ БАГ був тут: "% 40", а на сервері поле з 16 клітинок.
+                        # Коли гравець проходив СТАРТ (позиція 14 -> 3), фішка бігла 15..39, 0..3 — ціле коло.
+                        disp[p["id"]] = (disp[p["id"]] + 1) % n
             snap_state = {"phase": state["phase"], "current_turn": state["current_turn"],
-                          "players": list(state["players"]), "owners": dict(state["owners"])}
+                          "players": list(state["players"]), "owners": dict(state["owners"]),
+                          "board": list(state.get("board", []))}
             snap_dice, snap_msg = dice, msg
         draw(snap_state, snap_dice, snap_msg)
         pygame.display.flip()
