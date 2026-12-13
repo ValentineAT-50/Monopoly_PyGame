@@ -5,7 +5,7 @@ import json
 import sys
 from random import randint
 
-HOST = "localhost"
+HOST = "7.tcp.eu.ngrok.io"
 PORT = 8080
 SEP = "@"
 
