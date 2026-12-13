@@ -1,7 +1,7 @@
 import json
 import random
 from socket import socket, AF_INET, SOCK_STREAM, SOL_SOCKET, SO_REUSEADDR
-from threading import Thread, Lock
+from threading import Thread, RLock
 
 # Мережеві налаштування сервера
 HOST = '0.0.0.0'
@@ -46,7 +46,9 @@ class MonopolyServer:
     def __init__(self, host=HOST, port=PORT):
         self.host = host
         self.port = port
-        self.lock = Lock()  # Захищає спільний стан гри при зверненнях з різних потоків клієнтів
+        # RLock (а не Lock): broadcast() теж бере self.lock, а його викликають з методів,
+        # які вже тримають блокування. Звичайний Lock у такій ситуації вішав сервер.
+        self.lock = RLock()
 
         # Сокет клієнта -> словник зі станом гравця
         self.clients = {}
@@ -66,7 +68,6 @@ class MonopolyServer:
             "ROLL": self.on_roll,
             "BUY": self.on_buy,
             "PASS": self.on_pass,
-            "POS": self.on_pos,
             "CHAT": self.on_chat,
         }
 
@@ -82,7 +83,7 @@ class MonopolyServer:
             client_socket, address = server_socket.accept()
             with self.lock:
                 # Під час активної гри або в повній кімнаті нових гравців не пускаємо
-                if self.phase != "WAITING" or len(self.clients) >= MAX_PLAYERS:
+                if self.phase not in ("WAITING", "FINISHED") or len(self.clients) >= MAX_PLAYERS:
                     self.send_to(client_socket, f"INFO{SEPAR}Гра вже триває або кімната заповнена")
                     client_socket.close()
                     continue
@@ -128,10 +129,12 @@ class MonopolyServer:
             was_current = False
             if player and client_socket in self.turn_order:
                 idx = self.turn_order.index(client_socket)
-                was_current = (self.phase != "WAITING" and idx == self.turn_idx)
+                was_current = (self.phase in ("TURN", "BUY_DECISION") and idx == self.turn_idx)
                 self.turn_order.remove(client_socket)
 
-                # Коригуємо індекс черги після видалення елемента зі списку
+                # Якщо вийшов гравець, що стояв у черзі ДО поточного, усі зсунулись на 1 вліво
+                if idx < self.turn_idx:
+                    self.turn_idx -= 1
                 if self.turn_order:
                     self.turn_idx %= len(self.turn_order)
                 else:
@@ -142,9 +145,16 @@ class MonopolyServer:
                 for tid in lost_tiles:
                     del self.owners[tid]
 
-            # Якщо вийшов саме той, чий зараз був хід — передаємо хід далі
-            if was_current and self.phase != "FINISHED":
-                self._advance_turn_locked()
+            if self.phase in ("TURN", "BUY_DECISION"):
+                alive = [s for s in self.turn_order if not self.clients[s]["bankrupt"]]
+                if len(alive) <= 1:
+                    self._finish_locked(alive)
+                elif was_current:
+                    # Після remove() на індексі turn_idx вже стоїть наступний гравець,
+                    # тому НЕ викликаємо _advance_turn_locked (інакше він пропустив би хід)
+                    self.phase = "TURN"
+                    while self.clients[self.turn_order[self.turn_idx]]["bankrupt"]:
+                        self.turn_idx = (self.turn_idx + 1) % len(self.turn_order)
 
         print(f"Відключився клієнт {address}")
         if player:
@@ -183,7 +193,7 @@ class MonopolyServer:
 
     def on_ready(self, client_socket, _payload):
         with self.lock:
-            if self.phase != "WAITING":
+            if self.phase not in ("WAITING", "FINISHED"):
                 return
             player = self.clients.get(client_socket)
             if not player:
@@ -203,7 +213,9 @@ class MonopolyServer:
 
     def start_game(self):
         with self.lock:
-            if self.phase != "WAITING" or len(self.clients) < 2:
+            if self.phase not in ("WAITING", "FINISHED"):
+                return  # гра вже йде — ENTER просто ігноруємо
+            if len(self.clients) < 2:
                 self.send_info_all("Потрібно мінімум 2 гравці для старту")
                 return
 
@@ -212,6 +224,7 @@ class MonopolyServer:
                 p["money"] = START_MONEY
                 p["pos"] = 0
                 p["bankrupt"] = False
+                p["ready"] = False
             self.owners.clear()
 
             self.turn_order = list(self.clients.keys())
@@ -331,31 +344,6 @@ class MonopolyServer:
                 self._advance_turn_locked()
         self.broadcast_state()
 
-    def on_pos(self, client_socket, payload):
-        # Очікуємо формат: POS@<pos> (наприклад, "POS@5")
-        raw = payload.split(SEPAR, 1)[0].strip()
-        try:
-            new_pos = int(raw)
-        except ValueError:
-            self.send_to(client_socket, f"INFO{SEPAR}Некоректна позиція: {raw}")
-            return
-
-        with self.lock:
-            player = self.clients.get(client_socket)
-            if not player or player["bankrupt"]:
-                return
-            if self.phase not in ("TURN", "BUY_DECISION"):
-                return
-
-            old_pos = player["pos"]
-            wrapped_pos = new_pos % len(BOARD)
-            player["pos"] = wrapped_pos
-            pid = player["id"]
-
-        if wrapped_pos != old_pos:
-            self.broadcast(f"POS{SEPAR}{pid}{SEPAR}{wrapped_pos}")
-            self.broadcast_state()
-
     def on_chat(self, client_socket, payload):
         text = payload.strip()
         if not text:
@@ -392,25 +380,25 @@ class MonopolyServer:
         for tid in lost_tiles:
             del self.owners[tid]
 
-        if client_socket in self.turn_order:
-            self.turn_order.remove(client_socket)
-
+        # Банкрута НЕ видаляємо з turn_order: _advance_turn_locked і так пропускає банкрутів.
+        # Раніше remove() зсував чергу, і наступний гравець втрачав свій хід.
         alive = [s for s in self.turn_order if not self.clients[s]["bankrupt"]]
-        if len(alive) == 1:
-            winner = self.clients[alive[0]]
-            self.phase = "FINISHED"
-            self.broadcast(f"INFO{SEPAR}Переможець гри: {winner['name']}!")
-        elif len(alive) == 0:
-            self.phase = "FINISHED"
+        if len(alive) <= 1:
+            self._finish_locked(alive)
+
+    def _finish_locked(self, alive):
+        # Викликати лише під self.lock; завершує партію (після неї можна почати нову: R / ENTER)
+        self.phase = "FINISHED"
+        for p in self.clients.values():
+            p["ready"] = False
+        if alive:
+            self.broadcast(f"INFO{SEPAR}Переможець гри: {self.clients[alive[0]]['name']}!")
 
     def _advance_turn_locked(self):
         # Викликати лише під self.lock; переводить хід на наступного живого гравця
         alive = [s for s in self.turn_order if not self.clients[s]["bankrupt"]]
         if len(alive) <= 1:
-            if len(alive) == 1:
-                winner = self.clients[alive[0]]
-                self.phase = "FINISHED"
-                self.broadcast(f"INFO{SEPAR}Переможець гри: {winner['name']}!")
+            self._finish_locked(alive)
             return
 
         self.turn_idx = (self.turn_idx + 1) % len(self.turn_order)
@@ -441,6 +429,8 @@ class MonopolyServer:
             "current_turn": current_pid,
             "players": players_data,
             "owners": self.owners,
+            # Клієнт малює саме те поле, яке є на сервері (раніше клієнт мав своє поле на 40 клітинок)
+            "board": [{"name": t["name"], "type": t["type"], "price": t["price"]} for t in BOARD],
         }, ensure_ascii=False)
 
     def send_info_all(self, text):
