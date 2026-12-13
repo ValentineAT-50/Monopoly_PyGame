@@ -3,17 +3,14 @@ import random
 from socket import socket, AF_INET, SOCK_STREAM, SOL_SOCKET, SO_REUSEADDR
 from threading import Thread, RLock
 
-# Мережеві налаштування сервера
 HOST = '0.0.0.0'
 PORT = 8080
 
-# Параметри потокового протоколу: 1 повідомлення = 1 рядок (роздільник '\n', поля через '@')
 ENC = 'utf-8'
 BUFF = 4096
 SEPAR = '@'
 END = '\n'
 
-# Ігрові константи
 DEF_NAME = 'Гравець'
 NAME_LEN = 20
 START_MONEY = 1500
@@ -21,25 +18,50 @@ GO_BONUS = 200
 MAX_PLAYERS = 4
 
 
-# Ігрове поле (16 клітинок для швидкого тестування і базової логіки)
+# Карта перенесена з клієнта: 40 клітинок, ті самі назви й номери, що малює клієнт
 BOARD = [
-    {"id": 0,  "name": "СТАРТ",          "type": "go",       "price": 0,   "rent": 0},
-    {"id": 1,  "name": "Стара Вулиця",   "type": "property", "price": 120, "rent": 30},
-    {"id": 2,  "name": "Скарбниця",      "type": "chance",   "price": 0,   "rent": 0},
-    {"id": 3,  "name": "Центральна",     "type": "property", "price": 160, "rent": 40},
-    {"id": 4,  "name": "Податок",        "type": "tax",      "price": 0,   "rent": 100},
-    {"id": 5,  "name": "Вокзал Північ",  "type": "property", "price": 200, "rent": 50},
-    {"id": 6,  "name": "Парк",           "type": "property", "price": 220, "rent": 55},
-    {"id": 7,  "name": "Шанс",           "type": "chance",   "price": 0,   "rent": 0},
-    {"id": 8,  "name": "В'язниця / Візит","type": "jail",    "price": 0,   "rent": 0},
-    {"id": 9,  "name": "Ринок",          "type": "property", "price": 260, "rent": 65},
-    {"id": 10, "name": "Банк",           "type": "property", "price": 300, "rent": 75},
-    {"id": 11, "name": "Скарбниця",      "type": "chance",   "price": 0,   "rent": 0},
-    {"id": 12, "name": "Аеропорт",       "type": "property", "price": 340, "rent": 85},
-    {"id": 13, "name": "Штраф",          "type": "tax",      "price": 0,   "rent": 150},
-    {"id": 14, "name": "Елітний Квартал", "type": "property", "price": 400, "rent": 100},
-    {"id": 15, "name": "Пентхаус",       "type": "property", "price": 450, "rent": 120},
+    {"id": 0,   "name": "СТАРТ",      "type": "go",        "price": 0,    "rent": 0},
+    {"id": 1,   "name": "Вулиця 1",   "type": "property",  "price": 60,   "rent": 15},
+    {"id": 2,   "name": "КАЗНА",      "type": "chance",    "price": 0,    "rent": 0},
+    {"id": 3,   "name": "Вулиця 3",   "type": "property",  "price": 60,   "rent": 15},
+    {"id": 4,   "name": "НАЛОГ",      "type": "tax",       "price": 0,    "rent": 200},
+    {"id": 5,   "name": "ВОКЗАЛ",     "type": "station",   "price": 200,  "rent": 50},
+    {"id": 6,   "name": "Вулиця 6",   "type": "property",  "price": 100,  "rent": 25},
+    {"id": 7,   "name": "ШАНС",       "type": "chance",    "price": 0,    "rent": 0},
+    {"id": 8,   "name": "Вулиця 8",   "type": "property",  "price": 100,  "rent": 25},
+    {"id": 9,   "name": "Вулиця 9",   "type": "property",  "price": 120,  "rent": 30},
+    {"id": 10,  "name": "В'язниця",   "type": "jail",      "price": 0,    "rent": 0},
+    {"id": 11,  "name": "Вулиця 11",  "type": "property",  "price": 140,  "rent": 35},
+    {"id": 12,  "name": "Вулиця 12",  "type": "property",  "price": 150,  "rent": 37},
+    {"id": 13,  "name": "Вулиця 13",  "type": "property",  "price": 140,  "rent": 35},
+    {"id": 14,  "name": "Вулиця 14",  "type": "property",  "price": 160,  "rent": 40},
+    {"id": 15,  "name": "ВОКЗАЛ",     "type": "station",   "price": 200,  "rent": 50},
+    {"id": 16,  "name": "Вулиця 16",  "type": "property",  "price": 180,  "rent": 45},
+    {"id": 17,  "name": "КАЗНА",      "type": "chance",    "price": 0,    "rent": 0},
+    {"id": 18,  "name": "Вулиця 18",  "type": "property",  "price": 180,  "rent": 45},
+    {"id": 19,  "name": "Вулиця 19",  "type": "property",  "price": 200,  "rent": 50},
+    {"id": 20,  "name": "ПАРКОВКА",   "type": "parking",   "price": 0,    "rent": 0},
+    {"id": 21,  "name": "Вулиця 21",  "type": "property",  "price": 220,  "rent": 55},
+    {"id": 22,  "name": "ШАНС",       "type": "chance",    "price": 0,    "rent": 0},
+    {"id": 23,  "name": "Вулиця 23",  "type": "property",  "price": 220,  "rent": 55},
+    {"id": 24,  "name": "Вулиця 24",  "type": "property",  "price": 240,  "rent": 60},
+    {"id": 25,  "name": "ВОКЗАЛ",     "type": "station",   "price": 200,  "rent": 50},
+    {"id": 26,  "name": "Вулиця 26",  "type": "property",  "price": 260,  "rent": 65},
+    {"id": 27,  "name": "Вулиця 27",  "type": "property",  "price": 260,  "rent": 65},
+    {"id": 28,  "name": "Вулиця 28",  "type": "property",  "price": 150,  "rent": 37},
+    {"id": 29,  "name": "Вулиця 29",  "type": "property",  "price": 280,  "rent": 70},
+    {"id": 30,  "name": "В ТЮРЬМУ",   "type": "gotojail",  "price": 0,    "rent": 0},
+    {"id": 31,  "name": "Вулиця 31",  "type": "property",  "price": 300,  "rent": 75},
+    {"id": 32,  "name": "Вулиця 32",  "type": "property",  "price": 300,  "rent": 75},
+    {"id": 33,  "name": "КАЗНА",      "type": "chance",    "price": 0,    "rent": 0},
+    {"id": 34,  "name": "Вулиця 34",  "type": "property",  "price": 320,  "rent": 80},
+    {"id": 35,  "name": "ВОКЗАЛ",     "type": "station",   "price": 200,  "rent": 50},
+    {"id": 36,  "name": "ШАНС",       "type": "chance",    "price": 0,    "rent": 0},
+    {"id": 37,  "name": "Вулиця 37",  "type": "property",  "price": 350,  "rent": 87},
+    {"id": 38,  "name": "НАЛОГ",      "type": "tax",       "price": 0,    "rent": 100},
+    {"id": 39,  "name": "Вулиця 39",  "type": "property",  "price": 400,  "rent": 100},
 ]
+JAIL_POS = 10
 
 
 class MonopolyServer:
@@ -50,17 +72,14 @@ class MonopolyServer:
         # які вже тримають блокування. Звичайний Lock у такій ситуації вішав сервер.
         self.lock = RLock()
 
-        # Сокет клієнта -> словник зі станом гравця
         self.clients = {}
         self.next_player_id = 1
 
-        # Фази гри: WAITING (лобі) | TURN (хід/кидок) | BUY_DECISION (рішення купити) | FINISHED
         self.phase = "WAITING"
-        self.turn_order = []      # Черга сокетів активних гравців
-        self.turn_idx = 0         # Індекс поточного гравця в turn_order
-        self.owners = {}          # tile_id -> player_id
+        self.turn_order = []
+        self.turn_idx = 0
+        self.owners = {}
 
-        # Диспетчер команд від клієнта
         self.handlers = {
             "NAME": self.on_name,
             "READY": self.on_ready,
@@ -72,7 +91,6 @@ class MonopolyServer:
         }
 
     def start(self):
-        # Налаштування TCP-сокету з повторним використанням адреси після перезапуску
         server_socket = socket(AF_INET, SOCK_STREAM)
         server_socket.setsockopt(SOL_SOCKET, SO_REUSEADDR, 1)
         server_socket.bind((self.host, self.port))
@@ -82,7 +100,6 @@ class MonopolyServer:
         while True:
             client_socket, address = server_socket.accept()
             with self.lock:
-                # Під час активної гри або в повній кімнаті нових гравців не пускаємо
                 if self.phase not in ("WAITING", "FINISHED") or len(self.clients) >= MAX_PLAYERS:
                     self.send_to(client_socket, f"INFO{SEPAR}Гра вже триває або кімната заповнена")
                     client_socket.close()
@@ -101,7 +118,6 @@ class MonopolyServer:
                 }
 
             print(f"Підключився гравець #{pid} ({address})")
-            # Кожному клієнту — власний daemon-потік читання сокету
             Thread(target=self.listen_client, args=(client_socket, address), daemon=True).start()
             self.broadcast(f"INFO{SEPAR}{default_nick} приєднався до кімнати")
             self.broadcast_state()
@@ -140,7 +156,6 @@ class MonopolyServer:
                 else:
                     self.turn_idx = 0
 
-                # Повертаємо клітинки гравця у вільний стан
                 lost_tiles = [tid for tid, owner_id in self.owners.items() if owner_id == player["id"]]
                 for tid in lost_tiles:
                     del self.owners[tid]
@@ -167,7 +182,6 @@ class MonopolyServer:
             pass
 
     def handle_line(self, client_socket, line):
-        # Відсікаємо порожні та надто довгі рядки як базовий захист від спаму/переповнення
         if not line or len(line) > 2048:
             return
         cmd, payload = (line.split(SEPAR, 1) + [''])[:2]
@@ -178,7 +192,6 @@ class MonopolyServer:
         handler(client_socket, payload)
 
     def on_name(self, client_socket, payload):
-        # Забороняємо '@' у ніку, щоб не ламати формат протоколу, та обмежуємо довжину
         clean = payload.replace(SEPAR, '').strip()[:NAME_LEN]
         if not clean:
             return
@@ -208,7 +221,6 @@ class MonopolyServer:
             self.start_game()
 
     def on_start(self, _client_socket, _payload):
-        # Дозволяє запустити партію вручну, коли набралося щонайменше 2 гравці
         self.start_game()
 
     def start_game(self):
@@ -219,7 +231,6 @@ class MonopolyServer:
                 self.send_info_all("Потрібно мінімум 2 гравці для старту")
                 return
 
-            # Скидаємо показники всіх гравців і поле перед новою партією
             for p in self.clients.values():
                 p["money"] = START_MONEY
                 p["pos"] = 0
@@ -238,7 +249,6 @@ class MonopolyServer:
 
     def on_roll(self, client_socket, _payload):
         with self.lock:
-            # Перевіряємо фазу та чи дійсно зараз черга цього клієнта
             if self.phase != "TURN" or not self._is_current_turn_locked(client_socket):
                 self.send_to(client_socket, f"INFO{SEPAR}Зараз не ваш хід")
                 return
@@ -261,7 +271,6 @@ class MonopolyServer:
             if passed_go:
                 event_msg += f" (+{GO_BONUS} за СТАРТ)"
 
-            # Обов'язковий платіж (податок / штраф)
             if tile["type"] == "tax":
                 player["money"] -= tile["rent"]
                 event_msg += f", сплатив податок {tile['rent']}"
@@ -269,7 +278,6 @@ class MonopolyServer:
                 if self.phase != "FINISHED":
                     self._advance_turn_locked()
 
-            # Випадкова подія "Шанс / Скарбниця"
             elif tile["type"] == "chance":
                 delta = random.choice([-150, -100, -50, 50, 100, 150, 200])
                 player["money"] += delta
@@ -279,12 +287,17 @@ class MonopolyServer:
                 if self.phase != "FINISHED":
                     self._advance_turn_locked()
 
-            # Нерухомість: вільна (можна купити), чужа (рента) або своя
-            elif tile["type"] == "property":
+            elif tile["type"] == "gotojail":
+                # Клітинка "В ТЮРЬМУ": переносимо гравця у в'язницю без бонусу за СТАРТ
+                player["pos"] = JAIL_POS
+                new_pos = JAIL_POS
+                event_msg += ", відправлений у в'язницю"
+                self._advance_turn_locked()
+
+            elif tile["type"] in ("property", "station"):
                 owner_id = self.owners.get(tile["id"])
                 if owner_id is None:
                     if player["money"] >= tile["price"]:
-                        # Чекаємо від клієнта BUY або PASS перед передачею ходу
                         self.phase = "BUY_DECISION"
                         event_msg += f" (можна купити за {tile['price']})"
                     else:
@@ -307,7 +320,6 @@ class MonopolyServer:
                     event_msg += " (своя клітинка)"
                     self._advance_turn_locked()
 
-            # Нейтральні клітинки (СТАРТ, В'язниця/Візит) — одразу передаємо хід
             else:
                 self._advance_turn_locked()
 
@@ -323,8 +335,7 @@ class MonopolyServer:
             player = self.clients[client_socket]
             tile = BOARD[player["pos"]]
 
-            # Повторно перевіряємо умови покупки на сервері, щоб уникнути підробки запитів
-            if tile["type"] == "property" and tile["id"] not in self.owners and player["money"] >= tile["price"]:
+            if tile["type"] in ("property", "station") and tile["id"] not in self.owners and player["money"] >= tile["price"]:
                 player["money"] -= tile["price"]
                 self.owners[tile["id"]] = player["id"]
                 msg = f"{player['name']} купив '{tile['name']}' за {tile['price']}"
@@ -354,20 +365,17 @@ class MonopolyServer:
         self.broadcast(f"CHAT{SEPAR}{name}{SEPAR}{text}")
 
     def _is_current_turn_locked(self, client_socket):
-        # Викликати лише під self.lock
         if not self.turn_order or self.turn_idx >= len(self.turn_order):
             return False
         return self.turn_order[self.turn_idx] is client_socket
 
     def _find_socket_by_id_locked(self, player_id):
-        # Викликати лише під self.lock
         for sock, p in self.clients.items():
             if p["id"] == player_id:
                 return sock
         return None
 
     def _check_bankruptcy_locked(self, client_socket):
-        # Викликати лише під self.lock
         player = self.clients.get(client_socket)
         if not player or player["money"] >= 0:
             return
@@ -375,7 +383,6 @@ class MonopolyServer:
         player["bankrupt"] = True
         player["money"] = 0
 
-        # Вільні після банкрутства клітинки знову можна купити
         lost_tiles = [tid for tid, oid in self.owners.items() if oid == player["id"]]
         for tid in lost_tiles:
             del self.owners[tid]
@@ -395,7 +402,6 @@ class MonopolyServer:
             self.broadcast(f"INFO{SEPAR}Переможець гри: {self.clients[alive[0]]['name']}!")
 
     def _advance_turn_locked(self):
-        # Викликати лише під self.lock; переводить хід на наступного живого гравця
         alive = [s for s in self.turn_order if not self.clients[s]["bankrupt"]]
         if len(alive) <= 1:
             self._finish_locked(alive)
@@ -448,7 +454,6 @@ class MonopolyServer:
             pass
 
     def broadcast(self, line, exclude=None):
-        # Копіюємо список сокетів під lock, щоб не тримати блокування під час мережевого запису
         with self.lock:
             receivers = list(self.clients)
         for client_socket in receivers:
