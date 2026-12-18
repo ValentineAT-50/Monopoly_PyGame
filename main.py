@@ -5,8 +5,8 @@ import json
 import sys
 from random import randint
 
-HOST = "4.tcp.eu.ngrok.io"
-PORT = 28924
+HOST = "localhost"
+PORT = 8080
 SEP = "@"
 
 pygame.init()
